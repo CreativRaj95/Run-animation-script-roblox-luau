@@ -1,0 +1,153 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+ 
+local character = script.Parent
+local humanoid = character:WaitForChild("Humanoid")
+local rootPart = character:WaitForChild("HumanoidRootPart")
+local torso = character:WaitForChild("Torso")
+ 
+-- Bro change "RunAnimSequence" if your KeyframeSequence has a different name
+local keyframeSequence = ReplicatedStorage:WaitForChild("RunAnimSequence")
+ 
+-- Lowered to 10 so normal movement (default ~16) triggers it easily; raise if needed
+local RUN_SPEED_THRESHOLD = 10
+ 
+local joints = {}
+local defaultC0 = {}
+ 
+local jointNames = {
+"Root Joint",
+"Neck",
+"Right Shoulder",
+"Left Shoulder",
+"Right Hip",
+"Left Hip",
+}
+ 
+for _, name in ipairs(jointNames) do
+    local motor = torso:FindFirstChild(name) or rootPart:FindFirstChild(name)
+    if motor and motor:IsA("Motor6D") then
+        joints[name] = motor
+        defaultC0[name] = motor.C0
+    end
+end
+ 
+local keyframes = {}
+for _, child in ipairs(keyframeSequence:GetChildren()) do
+    if child:IsA("Keyframe") then
+        table.insert(keyframes, child)
+    end
+end
+ 
+table.sort(keyframes, function(a, b)
+    return a.Time < b.Time
+end)
+ 
+local totalDuration = keyframes[#keyframes] and keyframes[#keyframes].Time or 1
+local elapsedTime = 0
+local isRunningAnim = false
+ 
+local function setDefaultAnimateEnabled(enabled)
+    local defaultAnimate = character:FindFirstChild("Animate")
+    if defaultAnimate and defaultAnimate:IsA("LocalScript") then
+        defaultAnimate.Disabled = not enabled
+    end
+end
+ 
+local function getPoseMap(keyframe)
+    local map = {}
+    for _, desc in ipairs(keyframe:GetDescendants()) do
+        if desc:IsA("Pose") and desc.Weight > 0 then
+            map[desc.Name] = desc.CFrame
+        end
+    end
+    return map
+end
+ 
+local function getMotorForPose(poseName)
+    if poseName == "Torso" then
+        return joints["Root Joint"]
+    elseif poseName == "Head" then
+        return joints["Neck"]
+    elseif poseName == "Right Arm" then
+        return joints["Right Shoulder"]
+    elseif poseName == "Left Arm" then
+        return joints["Left Shoulder"]
+    elseif poseName == "Right Leg" then
+        return joints["Right Hip"]
+    elseif poseName == "Left Leg" then
+        return joints["Left Hip"]
+    end
+    return nil
+end
+ 
+local function resetPose()
+    for name, motor in pairs(joints) do
+        motor.C0 = defaultC0[name]
+    end
+end
+ 
+local function applyPoseAtTime(t)
+    if #keyframes == 0 then
+        return
+    end
+    
+    local prevKf = keyframes[1]
+    local nextKf = keyframes[#keyframes]
+    
+    for i = 1, #keyframes - 1 do
+        if t >= keyframes[i].Time and t <= keyframes[i + 1].Time then
+            prevKf = keyframes[i]
+            nextKf = keyframes[i + 1]
+            break
+        end
+    end
+    
+    local span = nextKf.Time - prevKf.Time
+    local alpha = span > 0 and math.clamp((t - prevKf.Time) / span, 0, 1) or 0
+    
+    local prevPoses = getPoseMap(prevKf)
+    local nextPoses = getPoseMap(nextKf)
+    
+    for poseName, nextCF in pairs(nextPoses) do
+        local motor = getMotorForPose(poseName)
+        if motor and defaultC0[motor.Name] then
+            local prevCF = prevPoses[poseName] or CFrame.identity
+            local blended = prevCF:Lerp(nextCF, alpha)
+            motor.C0 = defaultC0[motor.Name] * blended
+        end
+    end
+end
+ 
+RunService.RenderStepped:Connect(function(dt)
+    if humanoid.Health <= 0 then
+        if isRunningAnim then
+            isRunningAnim = false
+            elapsedTime = 0
+            setDefaultAnimateEnabled(true)
+            resetPose()
+        end
+        return
+    end
+    
+    local horizontalSpeed = Vector3.new(rootPart.AssemblyLinearVelocity.X, 0, rootPart.AssemblyLinearVelocity.Z).Magnitude
+    local shouldRun = horizontalSpeed >= RUN_SPEED_THRESHOLD and humanoid.FloorMaterial ~= Enum.Material.Air
+    
+    if shouldRun then
+        if not isRunningAnim then
+            isRunningAnim = true
+            setDefaultAnimateEnabled(false)
+        end
+        elapsedTime = elapsedTime + dt
+        if totalDuration > 0 then
+            elapsedTime = elapsedTime % totalDuration
+        end
+        applyPoseAtTime(elapsedTime)
+    elseif isRunningAnim then
+        isRunningAnim = false
+        elapsedTime = 0
+        setDefaultAnimateEnabled(true)
+        resetPose()
+    end
+end)
